@@ -9,7 +9,7 @@ A simple bash script to copy labels from one Gitlab project to another. It uses 
 3. Make sure you have `curl` and `jq` installed on your system.
 4. Run the script with the appropriate arguments:
    ```bash
-   ./copy-gitlab-labels.sh <source_api_base_url> <target_api_base_url> <source_project_id> <target_project_id> <private_token>
+   ./copy-gitlab-labels.sh [--promote] <source_api_base_url> <target_api_base_url> <source_project_id> <target_project_id> <private_token>
    ```
 
 ## Example
@@ -18,11 +18,16 @@ A simple bash script to copy labels from one Gitlab project to another. It uses 
 ./copy-gitlab-labels.sh https://gitlab.com/api/v4 https://gitlab.com/api/v4 123 456 glpat-xxxxxxxx
 ```
 
+```bash
+./copy-gitlab-labels.sh --promote https://gitlab.com/api/v4 https://gitlab.com/api/v4 123 456 glpat-xxxxxxxx
+```
+
 ## Behavior
 
 - Copies label fields: `name`, `description`, `color`
 - Handles pagination when fetching source labels
 - Skips labels that already exist in the target project
+- Optionally promotes each newly created target project label using `PUT /projects/:id/labels/:label_id/promote` with `--promote`
 - Uses the `PRIVATE-TOKEN` header for authentication
 - Returns non-zero exit code if one or more labels fail to copy
 

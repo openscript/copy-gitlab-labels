@@ -6,16 +6,17 @@ set -o pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  ./copy-gitlab-labels.sh <source_api_base_url> <target_api_base_url> <source_project_id> <target_project_id> <private_token>
+  ./copy-gitlab-labels.sh [--promote] <source_api_base_url> <target_api_base_url> <source_project_id> <target_project_id> <private_token>
 
 Examples:
   ./copy-gitlab-labels.sh https://gitlab.com/api/v4 https://gitlab.com/api/v4 123 456 glpat-xxxxxxxx
-  ./copy-gitlab-labels.sh https://gitlab.example.com https://gitlab.example.com my-group%2Fsource my-group%2Ftarget glpat-xxxxxxxx
+  ./copy-gitlab-labels.sh --promote https://gitlab.com/api/v4 https://gitlab.com/api/v4 123 456 glpat-xxxxxxxx
 
 Notes:
   - If a base URL does not end with /api/v4, it is appended automatically.
   - The script copies label fields: name, description, and color.
   - Existing labels in the target project are skipped.
+  - --promote promotes newly created target project labels to group labels.
 EOF
 }
 
@@ -122,6 +123,29 @@ api_request() {
   return 0
 }
 
+PROMOTE_LABELS=false
+
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --promote)
+      PROMOTE_LABELS=true
+      shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    --*)
+      echo "Error: unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
 if [[ "$#" -ne 5 ]]; then
   usage >&2
   exit 1
@@ -193,6 +217,9 @@ created=0
 skipped=0
 failed=0
 processed=0
+group_created=0
+group_skipped=0
+group_failed=0
 
 echo "Copying labels to target project: $TARGET_PROJECT_ID"
 
@@ -217,6 +244,38 @@ while IFS= read -r label; do
     200|201)
       created=$((created + 1))
       echo "[$processed] CREATED $name"
+
+      if [[ "$PROMOTE_LABELS" == true ]]; then
+        label_id=$(jq -r '.id // empty' <<<"$RESP_BODY")
+        if [[ -z "$label_id" ]]; then
+          group_failed=$((group_failed + 1))
+          echo "[$processed] PROMOTE FAIL $name (missing label id in create response)" >&2
+          continue
+        fi
+
+        promote_url="$TARGET_API_BASE/projects/$TARGET_PROJECT_ENC/labels/$label_id/promote"
+        if ! api_request PUT "$promote_url"; then
+          group_failed=$((group_failed + 1))
+          echo "[$processed] PROMOTE FAIL $name (request error: $RESP_BODY)" >&2
+          continue
+        fi
+
+        case "$RESP_STATUS" in
+          200|201)
+            group_created=$((group_created + 1))
+            echo "[$processed] PROMOTED $name"
+            ;;
+          *)
+            if is_already_exists_error "$RESP_STATUS" "$RESP_BODY"; then
+              group_skipped=$((group_skipped + 1))
+              echo "[$processed] PROMOTE SKIPPED $name (already exists)"
+            else
+              group_failed=$((group_failed + 1))
+              echo "[$processed] PROMOTE FAIL $name (HTTP $RESP_STATUS: $(extract_error_message "$RESP_BODY"))" >&2
+            fi
+            ;;
+        esac
+      fi
       ;;
     *)
       if is_already_exists_error "$RESP_STATUS" "$RESP_BODY"; then
@@ -238,7 +297,13 @@ echo "  Labels created:        $created"
 echo "  Labels skipped:        $skipped"
 echo "  Labels failed:         $failed"
 
-if [[ "$failed" -gt 0 ]]; then
+if [[ "$PROMOTE_LABELS" == true ]]; then
+  echo "  Labels promoted:       $group_created"
+  echo "  Promote skipped:       $group_skipped"
+  echo "  Promote failed:        $group_failed"
+fi
+
+if [[ "$failed" -gt 0 || "$group_failed" -gt 0 ]]; then
   exit 1
 fi
 
